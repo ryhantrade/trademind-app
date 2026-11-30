@@ -611,7 +611,7 @@
       fetchJSON(LIVE_API + "/api/candles?market=" + encodeURIComponent(so.sym) + "&tf=" + encodeURIComponent(LIVE_TF[tf.k]), 12000).then(function (j) {
         if (!j) return; // network/timeout — tick() retries later
         var lb = liveBarsFrom(j);
-        if (!lb) { liveDead[key] = true; setFeedStatus(); return; } // backend: unsupported symbol — show no data
+        if (!lb) { liveDead[key] = true; setFeedStatus(); requestDraw(); return; } // backend: unsupported symbol — show no data
         liveCache[key] = lb; liveActive[key] = true; liveFetchedAt[key] = Date.now();
         if (S.sym === so.sym && S.tf === tf.k && !S.replay.on) {
           bars = lb.slice();
