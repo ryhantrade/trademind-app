@@ -465,7 +465,7 @@
         <div class="side-body" id="tab-watchlist">
           <div class="wl-head"><span>Symbol</span><span style="text-align:right">Last · Chg%</span></div>
           <div id="wlList"></div>
-          <p class="empty-note">Simulated practice feed — prices are generated locally in your browser for charting practice, not live market quotes.</p>
+          <p class="empty-note">Live market data only — symbols without a live feed show no price.</p>
         </div>
         <div class="side-body" id="tab-alerts" style="display:none">
           <form class="alert-form" id="alertForm">
@@ -482,7 +482,7 @@
 
     <!-- ======================= STATUS BAR ======================= -->
     <footer class="statusbar">
-      <span><span class="dot"></span><span id="feedStatus">Live · simulated feed</span></span>
+      <span><span class="dot"></span><span id="feedStatus">Waiting for live data…</span></span>
       <span id="barInfo" class="mono"></span>
       <span class="right">
         <span id="clockLocal" class="mono"></span>
@@ -505,9 +505,9 @@
     /* ============================================================
        Charting Terminal — a self-contained charting library + app
        Canvas renderer · indicators · drawings · bar replay · alerts
-       Data: live market data from the TradeMind backend
-       (/api/candles + /api/quotes) where supported, with the
-       deterministic simulated feed (seeded per symbol) as fallback.
+       Data: live market data only, from the TradeMind backend
+       (/api/candles + /api/quotes). Symbols the backend does not
+       cover show no chart and no price — nothing is simulated.
        ============================================================ */
 
     /* ---------------- Symbol & timeframe config ---------------- */
@@ -533,61 +533,17 @@
       { k: "line", label: "Line" }, { k: "area", label: "Area" },
       { k: "ha", label: "Heikin Ashi" }
     ];
-    var BARS_TOTAL = 620;
-
     function symObj(sym) { for (var i = 0; i < SYMBOLS.length; i++) if (SYMBOLS[i].sym === sym) return SYMBOLS[i]; return SYMBOLS[0]; }
     function tfObj(k) { for (var i = 0; i < TFS.length; i++) if (TFS[i].k === k) return TFS[i]; return TFS[3]; }
 
-    /* ---------------- Seeded RNG + series generation ---------------- */
-    function hashStr(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-    function mulberry32(a) {
-      return function () {
-        a |= 0; a = (a + 0x6D2B79F5) | 0;
-        var t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    }
-
-    var dataCache = {};   // key sym|tf -> bars[]
-    var wlState = {};     // sym -> {price, dayOpen}
-
-    function genSeries(so, tf) {
-      var key = so.sym + "|" + tf.k;
-      if (dataCache[key]) return dataCache[key];
-      var rnd = mulberry32(hashStr(key + "::seed"));
-      var n = BARS_TOTAL, sec = tf.sec;
-      var end = Math.floor(Date.now() / 1000 / sec) * sec;
-      var start = end - (n - 1) * sec;
-      var wl = wlState[so.sym];
-      var price = wl ? wl.price * (0.9 + rnd() * 0.06) : so.base * (0.9 + rnd() * 0.08);
-      var bars = [];
-      for (var i = 0; i < n; i++) {
-        var wave = Math.sin(i / 41) * so.vol * 0.55 + Math.sin(i / 13.7) * so.vol * 0.3;
-        var shock = (rnd() + rnd() + rnd() - 1.5) / 1.5; // bell-ish
-        var chg = wave + shock * so.vol * 1.9;
-        var o = price;
-        var c = o * (1 + chg);
-        var h = Math.max(o, c) * (1 + rnd() * so.vol * 0.9);
-        var l = Math.min(o, c) * (1 - rnd() * so.vol * 0.9);
-        var v = so.volBase * (0.45 + rnd() * 1.1) * (1 + Math.abs(chg) / so.vol * 0.55);
-        bars.push({ t: start + i * sec, o: o, h: h, l: l, c: c, v: Math.round(v) });
-        price = c;
-      }
-      // anchor the last close to the watchlist price so chart & list agree
-      if (wl) {
-        var f = wl.price / bars[n - 1].c;
-        for (var j = 0; j < n; j++) { bars[j].o *= f; bars[j].h *= f; bars[j].l *= f; bars[j].c *= f; }
-      }
-      dataCache[key] = bars;
-      return bars;
-    }
+    var wlState = {};     // sym -> {price, dayOpen} — live quotes only; null until the first quote arrives
 
     /* ---------------- Live market data (TradeMind backend) ----------------
        History + quotes come from the TradeMind backend
        (https://playbook-signal-dashboard.onrender.com). Symbols the
-       backend does not cover (USOIL, AAPL, TSLA) and any fetch failure
-       keep the simulated feed, so the page never goes blank. The
+       backend does not cover (USOIL, AAPL, TSLA) show no chart and
+       no price — nothing is simulated or generated locally. A failed
+       fetch simply retries; the last live bars stay on screen. The
        backend returns no volume, so live bars show an empty volume
        pane. Forex updates about every 5s; gold/crypto move near 1s.
        ------------------------------------------------------------------ */
@@ -595,7 +551,7 @@
     var LIVE_TF = { "1m": "1m", "5m": "5m", "15m": "15m", "1H": "1h", "4H": "4h", "1D": "1d", "1W": "1w" };
     var liveCache = {};      // key sym|tf -> live bars[]
     var liveActive = {};     // key -> true while live bars are showing
-    var liveDead = {};       // key -> true when the backend says unsupported (stay sim)
+    var liveDead = {};       // key -> true when the backend says unsupported (show no data)
     var liveFetchedAt = {};  // key -> ms of last successful live fetch
     var livePollBusy = false;
 
@@ -622,18 +578,18 @@
       var el = document.getElementById("feedStatus");
       if (!el) return;
       if (S.replay.on) { el.textContent = "Replay mode · live feed paused"; return; }
-      el.textContent = liveActive[liveKey(S.sym, S.tf)] ? "Live · market data" : "Live · simulated feed";
+      var key = liveKey(S.sym, S.tf);
+      if (liveActive[key]) { el.textContent = "Live · market data"; return; }
+      if (liveDead[key]) { el.textContent = "Live data not available for " + S.sym; return; }
+      el.textContent = "Waiting for live data…";
     }
 
     function applyQuotes(q) {
       if (!q) return;
-      var key = liveKey(S.sym, S.tf), changed = false;
+      var changed = false;
       SYMBOLS.forEach(function (s2) {
         var qq = q[s2.sym];
         if (!qq || typeof qq.price !== "number" || qq.price <= 0) return;
-        // in sim mode the shown symbol keeps its simulated price so the
-        // chart and the watchlist do not disagree
-        if (s2.sym === S.sym && !liveActive[key]) return;
         wlState[s2.sym].price = qq.price;
         if (typeof qq.chg === "number") wlState[s2.sym].dayOpen = qq.price / (1 + qq.chg / 100);
         changed = true;
@@ -655,7 +611,7 @@
       fetchJSON(LIVE_API + "/api/candles?market=" + encodeURIComponent(so.sym) + "&tf=" + encodeURIComponent(LIVE_TF[tf.k]), 12000).then(function (j) {
         if (!j) return; // network/timeout — tick() retries later
         var lb = liveBarsFrom(j);
-        if (!lb) { liveDead[key] = true; return; } // backend: unsupported symbol
+        if (!lb) { liveDead[key] = true; setFeedStatus(); return; } // backend: unsupported symbol — show no data
         liveCache[key] = lb; liveActive[key] = true; liveFetchedAt[key] = Date.now();
         if (S.sym === so.sym && S.tf === tf.k && !S.replay.on) {
           bars = lb.slice();
@@ -710,11 +666,9 @@
       });
     }
 
-    // initialise watchlist state (deterministic per symbol)
+    // initialise watchlist state — no prices until the first live quote arrives
     SYMBOLS.forEach(function (so) {
-      var rnd = mulberry32(hashStr(so.sym + "::wl"));
-      var drift = (rnd() - 0.44) * 0.03;
-      wlState[so.sym] = { price: so.base * (1 + drift), dayOpen: so.base * (1 + drift * 0.25) };
+      wlState[so.sym] = { price: null, dayOpen: null };
     });
 
     /* ---------------- Indicators (pure math) ---------------- */
@@ -805,10 +759,11 @@
     function loadSeries() {
       var key = liveKey(S.sym, S.tf);
       var live = liveCache[key];
-      bars = live ? live.slice() : genSeries(curSO(), curTF());
+      bars = live ? live.slice() : []; // no live data yet — show nothing, never a generated series
       dispBars = (S.type === "ha") ? heikinAshi(bars) : bars;
       indCache = {};
       if (S.replay.on) S.replay.idx = Math.min(S.replay.idx, bars.length - 1);
+      setFeedStatus();
       refreshLive();
     }
     function getInd(name) {
@@ -961,6 +916,7 @@
     }
 
     function drawSeries(ctx) {
+      if (!dispBars.length) return; // no live data — nothing to draw, never a generated series
       var bw = Math.max(1, S.spacing * 0.7);
       var i, b, x;
       if (S.type === "line" || S.type === "area") {
@@ -1139,11 +1095,28 @@
       ctx.font = "11px 'IBM Plex Mono', monospace";
     }
 
+    function drawEmptyState(ctx) {
+      var dead = liveDead[liveKey(S.sym, S.tf)];
+      var msg = dead ? "No live data for " + S.sym : "Waiting for live data…";
+      var sub = dead ? "This symbol is not covered by the live feed — no chart is shown."
+                     : "Connecting to the live market feed.";
+      ctx.save();
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.font = "600 15px 'IBM Plex Sans', sans-serif";
+      ctx.fillStyle = C.text;
+      ctx.fillText(msg, V.plotW / 2, V.plotH / 2 - 12);
+      ctx.font = "12px 'IBM Plex Sans', sans-serif";
+      ctx.fillStyle = C.muted;
+      ctx.fillText(sub, V.plotW / 2, V.plotH / 2 + 12);
+      ctx.restore();
+    }
+
     function drawMain() {
       var f = fitCanvas(mainCv);
       computeView(f.w, f.h);
       var ctx = f.ctx;
       drawGridAndAxes(ctx);
+      if (!bars.length) { drawEmptyState(ctx); updateLegend(); return; }
       drawVolume(ctx);
       drawSeries(ctx);
       drawOverlays(ctx);
@@ -1228,7 +1201,12 @@
     var legendEl = document.getElementById("legend");
     function updateLegend() {
       var i = (S.cross && S.hoverBar >= 0) ? S.hoverBar : V.i1;
-      var b = bars[i], db = dispBars[i]; if (!b) return;
+      var b = bars[i], db = dispBars[i];
+      if (!b) {
+        legendEl.innerHTML = '<div class="l-title">' + S.sym + " · " + S.tf + ' <span>' + curSO().name + "</span></div>";
+        document.getElementById("barInfo").textContent = "";
+        return;
+      }
       var dec = curSO().dec;
       var chg = b.c - b.o, pct = (chg / b.o) * 100;
       var cls = chg >= 0 ? "up" : "down";
@@ -1472,6 +1450,7 @@
 
     function enterReplay() {
       if (S.replay.on) return;
+      if (bars.length < 30) { toast("Bar Replay", "No live candles for " + S.sym + " yet — replay needs live data."); return; }
       stopLive();
       S.replay.on = true;
       S.replay.playing = false;
@@ -1548,44 +1527,19 @@
     });
 
     /* ============================================================
-       LIVE SIMULATED FEED
+       LIVE FEED TICK — polls the backend only; nothing is
+       generated locally. Unsupported symbols show no data.
        ============================================================ */
     var liveTimer = null, tickCount = 0;
-    var feedRnd = mulberry32(hashStr("feed::" + Date.now()));
     function tick() {
       tickCount++;
-      var so = curSO(), tf = curTF();
       var key = liveKey(S.sym, S.tf);
       if (liveActive[key] && !S.replay.on) {
         if (tickCount % 3 === 0) pollLive(); // ~2.7s cadence on the 900ms tick
         return;
       }
-      if (!liveDead[key] && tickCount % 33 === 0) refreshLive(); // retry while the backend wakes up
-      var last = bars[bars.length - 1];
-      if (last) {
-        var prevWl = wlState[S.sym].price;
-        var mv = (feedRnd() - 0.5) * 2 * so.vol * 0.55 + Math.sin(tickCount / 9) * so.vol * 0.08;
-        last.c = last.c * (1 + mv);
-        if (last.c > last.h) last.h = last.c;
-        if (last.c < last.l) last.l = last.c;
-        last.v += Math.round(so.volBase * feedRnd() * 0.05);
-        wlState[S.sym].price = last.c;
-        checkAlerts(S.sym, prevWl, last.c);
-        if (tickCount % 14 === 0) { // roll a new bar
-          bars.push({ t: last.t + tf.sec, o: last.c, h: last.c, l: last.c, c: last.c, v: Math.round(so.volBase * 0.3) });
-          if (bars.length > 900) bars.shift();
-          indCache = {};
-        }
-        dispBars = (S.type === "ha") ? heikinAshi(bars) : bars;
-      }
-      // drift the rest of the watchlist
-      SYMBOLS.forEach(function (s2) {
-        if (s2.sym === S.sym) return;
-        var w = wlState[s2.sym];
-        w.price = w.price * (1 + (feedRnd() - 0.5) * 2 * s2.vol * 0.4);
-      });
-      renderWatchlist(true);
-      requestDraw();
+      if (!liveDead[key] && tickCount % 30 === 0) refreshLive(); // retry while the backend wakes up
+      setFeedStatus();
     }
     function startLive() { if (!liveTimer) liveTimer = setInterval(tick, 900); }
     function stopLive() { if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } }
@@ -1611,10 +1565,22 @@
     function renderWatchlist(flash) {
       SYMBOLS.forEach(function (so) {
         var w = wlState[so.sym], r = wlRows[so.sym]; if (!r) return;
-        var chg = (w.price - w.dayOpen) / w.dayOpen * 100;
+        if (w.price === null || w.price === undefined) {
+          r.price.textContent = "—";
+          r.chg.textContent = "—";
+          r.chg.className = "wl-chg mono";
+          r.last = null;
+          return;
+        }
+        var chg = (w.dayOpen && w.dayOpen > 0) ? (w.price - w.dayOpen) / w.dayOpen * 100 : null;
         r.price.textContent = fmt(w.price, so.dec);
-        r.chg.textContent = (chg >= 0 ? "+" : "−") + Math.abs(chg).toFixed(2) + "%";
-        r.chg.className = "wl-chg mono " + (chg >= 0 ? "up" : "down");
+        if (chg === null) {
+          r.chg.textContent = "—";
+          r.chg.className = "wl-chg mono";
+        } else {
+          r.chg.textContent = (chg >= 0 ? "+" : "−") + Math.abs(chg).toFixed(2) + "%";
+          r.chg.className = "wl-chg mono " + (chg >= 0 ? "up" : "down");
+        }
         if (flash && r.last !== null && r.last !== w.price) {
           r.price.classList.remove("flash-up", "flash-down"); void r.price.offsetWidth;
           r.price.classList.add(w.price > r.last ? "flash-up" : "flash-down");
@@ -1634,6 +1600,7 @@
     }
 
     function checkAlerts(sym, prev, now) {
+      if (prev === null || prev === undefined) return; // no live price yet — nothing to cross
       S.alerts.forEach(function (a) {
         if (a.sym !== sym || a.triggered) return;
         var crossed = (a.dir === "above" && prev < a.price && now >= a.price) ||
@@ -1650,7 +1617,7 @@
       alertList.innerHTML = "";
       var mine = S.alerts.map(function (a, i) { return { a: a, i: i }; }).filter(function (x) { return x.a.sym === S.sym; });
       if (!mine.length) {
-        alertList.innerHTML = '<p class="empty-note">No alerts for ' + S.sym + ' yet. Add one above — it triggers when the simulated price crosses your level.</p>';
+        alertList.innerHTML = '<p class="empty-note">No alerts for ' + S.sym + ' yet. Add one above — it triggers when the live price crosses your level.</p>';
         return;
       }
       mine.forEach(function (x) {
@@ -1841,11 +1808,11 @@
       SYMBOLS.forEach(function (so) {
         if (q && so.sym.toLowerCase().indexOf(q) < 0 && so.name.toLowerCase().indexOf(q) < 0) return;
         var w = wlState[so.sym];
-        var chg = (w.price - w.dayOpen) / w.dayOpen * 100;
+        var chg = (w.price !== null && w.dayOpen) ? (w.price - w.dayOpen) / w.dayOpen * 100 : null;
         var b = document.createElement("button");
         b.className = "modal-row";
         b.innerHTML = '<span><span class="m-sym">' + so.sym + '</span><br><span class="m-name">' + so.name + "</span></span>" +
-          '<span><span class="m-price">' + fmt(w.price, so.dec) + '</span><br><span class="m-chg ' + (chg >= 0 ? "up" : "down") + '">' + (chg >= 0 ? "+" : "−") + Math.abs(chg).toFixed(2) + "%</span></span>";
+          '<span><span class="m-price">' + fmt(w.price, so.dec) + '</span><br><span class="m-chg ' + (chg === null ? "" : (chg >= 0 ? "up" : "down")) + '">' + (chg === null ? "—" : (chg >= 0 ? "+" : "−") + Math.abs(chg).toFixed(2) + "%") + "</span></span>";
         b.addEventListener("click", function () { switchSymbol(so.sym); closeSymModal(); });
         symList.appendChild(b);
       });
