@@ -1203,8 +1203,11 @@
       var i = (S.cross && S.hoverBar >= 0) ? S.hoverBar : V.i1;
       var b = bars[i], db = dispBars[i];
       if (!b) {
-        legendEl.innerHTML = '<div class="l-title">' + S.sym + " · " + S.tf + ' <span>' + curSO().name + "</span></div>";
-        document.getElementById("barInfo").textContent = "";
+        // legendEl is assigned later in the script than the first draw,
+        // so guard it — the first draw runs before boot finishes.
+        if (legendEl) legendEl.innerHTML = '<div class="l-title">' + S.sym + " · " + S.tf + ' <span>' + curSO().name + "</span></div>";
+        var bi = document.getElementById("barInfo");
+        if (bi) bi.textContent = "";
         return;
       }
       var dec = curSO().dec;
